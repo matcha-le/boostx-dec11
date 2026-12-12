@@ -32,17 +32,29 @@ if (template.length > 0) {
   console.error("template marker mixed with real addresses");
   process.exit(1);
 }
-const pattern = /^https:\/\/(www\.|mobile\.)?(x\.com|twitter\.com)\/([A-Za-z0-9_]{1,15})\/status\/(\d+)$/;
+// Canonical addresses only: no www/mobile/twitter aliases, no query string,
+// no trailing slash, and a snowflake-sized status id without a leading zero.
+// Aliases would still resolve in a browser, but the house matcher compares
+// the literal address, so a non-canonical form risks an unmatched post.
+const pattern = /^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\/([1-9]\d{14,19})$/;
 const ids: string[] = [];
 const handles = new Set<string>();
 for (const p of list) {
   const m = pattern.exec(p);
   if (!m) {
-    console.error(`malformed post address: ${p}`);
+    console.error(`malformed or non-canonical post address: ${p}`);
     process.exit(1);
   }
-  handles.add(m[3].toLowerCase());
-  ids.push(m[4]);
+  handles.add(m[1].toLowerCase());
+  ids.push(m[2]);
+}
+// Snowflake ids grow with time, so the list must already be chronological.
+// An out-of-order list usually means a stale address crept back in.
+for (let i = 1; i < ids.length; i++) {
+  if (BigInt(ids[i]) <= BigInt(ids[i - 1])) {
+    console.error("posts must be listed oldest first (status ids ascending)");
+    process.exit(1);
+  }
 }
 if (new Set(ids).size !== ids.length) {
   console.error("a post is named twice");
@@ -54,9 +66,16 @@ if (handles.size !== 1) {
 }
 mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, "POSTS.json"), JSON.stringify({ posts: list }, null, 2) + "\n");
-const sorted = [...ids].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
-writeFileSync(
-  join(outDir, "summary.json"),
-  JSON.stringify({ count: list.length, account: [...handles][0], post_ids: sorted }, null, 2) + "\n",
-);
+// Ids are already validated ascending, so first/last are the time bounds.
+// id_span (last - first) is a rough posting-window size in snowflake units:
+// a span of zero or a wild jump would flag a wrong address at a glance.
+const summary = {
+  count: list.length,
+  account: [...handles][0],
+  post_ids: ids,
+  first_post_id: ids[0],
+  last_post_id: ids[ids.length - 1],
+  id_span: (BigInt(ids[ids.length - 1]) - BigInt(ids[0])).toString(),
+};
+writeFileSync(join(outDir, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
 console.log(`mirrored ${list.length} post address(es) for @${[...handles][0]}`);
